@@ -27,6 +27,8 @@ SEPARATION_QUALITIES = {
 }
 DEVICES = {"auto": "Automatic", "gpu": "GPU (NVIDIA)", "cpu": "CPU only"}
 VOICE_REVERB = {"reverb": "Remove reverb and echo", "off": "Keep them"}
+LATENT_MODES = {"encode": "Encode to a latent file", "roundtrip": "Round trip (encode, then decode straight back)"}
+LATENT_MODELS = {"dac": "Descript codec (closest to the original)", "ace": "ACE-Step VAE", "m2l": "Music2Latent"}
 VIDEO_QUALITIES = {
     "best": "Best available (4K and up, may be VP9/AV1)",
     "2160": "Up to 4K",
@@ -87,6 +89,12 @@ class Settings:
     voice_reverb: str = "reverb"
     voice_trim_silence: bool = True
 
+    # The Latents tab: songs into latent files and back (latents.py). Optional: hidden until turned on.
+    latents_tab: bool = False
+    latent_dir: str = ""
+    latent_mode: str = "encode"
+    latent_model: str = "dac"
+
     # Cookies
     apple_cookies: str = ""
     site_cookies: str = ""
@@ -122,6 +130,13 @@ class Settings:
         return self.downloads / "Voice Datasets"
 
     @property
+    def latents(self):
+        """Where the Latents tab saves: latent files, with Decoded and Round trips folders inside."""
+        if self.latent_dir:
+            return Path(self.latent_dir).expanduser()
+        return self.downloads / "Latents"
+
+    @property
     def playlist(self):
         """The playlist mode as the rest of the app wants it: None, True or False."""
         return {"ask": None, "all": True, "one": False}.get(self.playlist_mode)
@@ -139,6 +154,8 @@ class Settings:
             "separation_quality": SEPARATION_QUALITIES,
             "voice_reverb": VOICE_REVERB,
             "video_quality": VIDEO_QUALITIES,
+            "latent_mode": LATENT_MODES,
+            "latent_model": LATENT_MODELS,
         }
         for name, allowed in choices.items():
             if getattr(self, name) not in allowed:

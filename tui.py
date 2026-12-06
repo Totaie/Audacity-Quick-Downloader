@@ -6,7 +6,9 @@ hints. Everything else lives in Settings (Ctrl+S).
 
 Two more tabs sit beside Downloads: Videos saves .mp4 videos (and their
 sound as MP3s), and Voice datasets takes an artist's name and links to their
-songs, and keeps only their dry vocals, for training an RVC voice model.
+songs, and keeps only their dry vocals, for training an RVC voice model. An
+optional third, Latents (off until turned on in Settings), turns songs into an
+audio model's latents and back, or makes a round trip through one to hear it.
 """
 
 import threading
@@ -22,6 +24,7 @@ from textual.suggester import SuggestFromList
 from textual.widgets import Button, Input, ProgressBar, RichLog, Static, TabbedContent, TabPane
 
 import audacity
+import latents
 import separation
 import voice
 from jobs import CANCELLED, DONE, FAILED, QUEUED, RUNNING, Runner
@@ -36,7 +39,7 @@ PLAYLIST_LABELS = {"ask": "Ask", "all": "Whole playlist", "one": "Just the track
 STEM_CHOICES = [None] + list(separation.PRESETS)  # None means off
 REVERB_LABELS = {"reverb": "Removed", "off": "Kept"}
 VIDEO_QUALITY_LABELS = {"1080": "1080p", "720": "720p", "480": "480p", "best": "Best", "1440": "1440p", "2160": "4K"}
-TABS = ["tab-downloads", "tab-videos", "tab-voice"]
+TABS = ["tab-downloads", "tab-videos", "tab-voice", "tab-latents"]
 
 LOG_STYLES = {"info": "", "success": "green", "warning": "yellow", "error": "bold red"}
 
@@ -61,6 +64,14 @@ VOICE_WELCOME = """\
 [dim]Name the artist, then paste YouTube or Apple Music playlists, albums or songs.
 Only their dry lead vocals are kept, all in one folder, ready for RVC.
 Songs already in the folder are skipped, so a playlist can be run again as it grows.[/dim]"""
+
+LATENT_WELCOME = """\
+[b]Songs into latents, and back[/b]
+
+[dim]Give a link, a song name or an audio file to encode it into a latent file,
+or a latent file (.pt) to decode it back into a song.
+Round trip does both at once and puts the result beside the original in Audacity.
+Descript codec stays closest to the original; ACE-Step and Music2Latent re-create more.[/dim]"""
 
 
 def format_speed(speed):
@@ -243,7 +254,10 @@ class JobCard(Vertical, can_focus=True):
         job = self.job
         # Only the site's name gets its brand colour, not the whole line.
         text = Text()
-        text.append(job.source.name, style=SITE_COLORS.get(job.source.name) or "dim")
+        if job.source.kind == "latent":
+            text.append(job.source.name, style="magenta")
+        else:
+            text.append(job.source.name, style=SITE_COLORS.get(job.source.name) or "dim")
 
         def add(part, style="dim"):
             if part:
@@ -252,6 +266,11 @@ class JobCard(Vertical, can_focus=True):
 
         if job.voice:
             add(f"vocals of {job.voice}", "")
+        if job.latent:
+            if job.source.kind == "latent":
+                add("Decode", "")
+            else:
+                add(f"{latents.MODES.get(job.latent, job.latent)} · {latents.short(job.settings.latent_model)}", "")
         if job.state == QUEUED:
             add("waiting for a free slot")
         elif job.state == RUNNING:
@@ -580,6 +599,19 @@ class DownloaderApp(App):
                     yield Static(id="voice-folder", classes="folder")
                 with VerticalScroll(id="voice-jobs", classes="jobs"):
                     yield Static(VOICE_WELCOME, id="voice-empty", classes="empty")
+            with TabPane("Latents", id="tab-latents"):
+                yield UrlInput(
+                    placeholder="Paste a link, search for a song, or give an audio or latent (.pt) file",
+                    id="latent-url",
+                    classes="link",
+                )
+                with Horizontal(classes="chips"):
+                    yield Chip("cycle_latent_mode", id="chip-latent-mode")
+                    yield Chip("cycle_latent_model", id="chip-latent-model")
+                    yield Chip("toggle_import", id="chip-latent-import")
+                    yield Static(id="latent-folder", classes="folder")
+                with VerticalScroll(id="latent-jobs", classes="jobs"):
+                    yield Static(LATENT_WELCOME, id="latent-empty", classes="empty")
         log = RichLog(id="log", wrap=True, markup=False, max_lines=500)
         log.border_title = "Activity"
         yield log
@@ -597,6 +629,8 @@ class DownloaderApp(App):
         self.voice_empty_view = self.query_one("#voice-empty")
         self.video_jobs_view = self.query_one("#video-jobs")
         self.video_empty_view = self.query_one("#video-empty")
+        self.latent_jobs_view = self.query_one("#latent-jobs")
+        self.latent_empty_view = self.query_one("#latent-empty")
         self.voice_folder_view = self.query_one("#voice-folder", Static)
         self.artist_input = self.query_one("#artist", Input)
         self.log_view = self.query_one("#log", RichLog)
@@ -642,6 +676,13 @@ class DownloaderApp(App):
         for entry in entries:
             self.queue(entry, video=True)
 
+    @on(Input.Submitted, "#latent-url")
+    def latent_submitted(self, event):
+        entries = split_input(event.value)
+        event.input.clear()
+        for entry in entries:
+            self.queue(entry, latent=self.settings.latent_mode)
+
     @on(Input.Submitted, "#artist")
     def artist_submitted(self):
         self.query_one("#voice-url").focus()
@@ -663,12 +704,12 @@ class DownloaderApp(App):
         for entry in entries:
             self.queue(entry, voice=artist)
 
-    def queue(self, text, voice=None, video=False):
+    def queue(self, text, voice=None, video=False, latent=None):
         source = identify(text)
         if source.ambiguous_playlist and self.settings.playlist is None:
 
             def answered(whole):
-                self.runner.add(text, playlist=whole, voice=voice, video=video)
+                self.runner.add(text, playlist=whole, voice=voice, video=video, latent=latent)
                 self.refresh_jobs()
 
             self.push_screen(
@@ -682,7 +723,7 @@ class DownloaderApp(App):
                 answered,
             )
             return
-        self.runner.add(text, voice=voice, video=video)
+        self.runner.add(text, voice=voice, video=video, latent=latent)
         self.refresh_jobs()
 
     # -- the chips --------------------------------------------------------------
@@ -732,6 +773,15 @@ class DownloaderApp(App):
         )
         self.query_one("#video-folder", Static).update(f"→ {describe_path(settings.videos)}")
         self.query_one("#folder", Static).update(f"→ {describe_path(settings.downloads)}")
+        roundtrip = settings.latent_mode == "roundtrip"
+        self.query_one("#chip-latent-mode", Chip).show("Mode", latents.MODES.get(settings.latent_mode, "Encode"), roundtrip)
+        self.query_one("#chip-latent-model", Chip).show("Model", latents.label(settings.latent_model), True)
+        self.query_one("#chip-latent-import", Chip).show(
+            "Audacity", "On" if settings.import_to_audacity else "Off", settings.import_to_audacity
+        )
+        self.query_one("#latent-folder", Static).update(
+            f"→ {describe_path(settings.latents / 'Round trips' if roundtrip else settings.latents)}"
+        )
 
         self.query_one("#chip-lead", Chip).show(
             "Backing vocals", "Removed" if settings.voice_lead_only else "Kept", settings.voice_lead_only
@@ -777,6 +827,18 @@ class DownloaderApp(App):
         self.settings.video_quality = cycle[(index + 1) % len(cycle)]
         self.show_chips()
 
+    # The Latents tab's chips.
+
+    def action_cycle_latent_mode(self):
+        self.settings.latent_mode = "encode" if self.settings.latent_mode == "roundtrip" else "roundtrip"
+        self.show_chips()
+
+    def action_cycle_latent_model(self):
+        models = list(latents.MODELS)
+        index = models.index(self.settings.latent_model) if self.settings.latent_model in models else -1
+        self.settings.latent_model = models[(index + 1) % len(models)]
+        self.show_chips()
+
     # The Voice tab's chips.
 
     def action_toggle_lead_only(self):
@@ -794,9 +856,16 @@ class DownloaderApp(App):
         self.show_chips()
 
     def show_settings(self):
-        """Make the chips and theme match ``self.settings``."""
+        """Make the chips, theme and optional tabs match ``self.settings``."""
         if self.settings.theme in self.available_themes:
             self.theme = self.settings.theme
+        # The Latents tab is optional: hidden unless turned on in Settings.
+        if self.settings.latents_tab:
+            self.tabs.show_tab("tab-latents")
+        else:
+            if self.tabs.active == "tab-latents":
+                self.tabs.active = "tab-downloads"
+            self.tabs.hide_tab("tab-latents")
         self.show_chips()
         self.show_status()
 
@@ -835,7 +904,12 @@ class DownloaderApp(App):
             card = self.cards.get(job.id)
             if card is None:
                 # Voice and video jobs are listed on their own tabs.
-                container = self.voice_jobs_view if job.voice else self.video_jobs_view if job.video else self.jobs_view
+                container = (
+                    self.voice_jobs_view if job.voice
+                    else self.video_jobs_view if job.video
+                    else self.latent_jobs_view if job.latent
+                    else self.jobs_view
+                )
                 card = self.cards[job.id] = JobCard(job)
                 container.mount(card, before=0)
                 container.scroll_home(animate=False)
@@ -848,7 +922,8 @@ class DownloaderApp(App):
                 if job.voice:
                     self.show_chips()  # a new artist folder, or more minutes
 
-        self.empty_view.display = not any(not job.voice and not job.video for job in jobs)
+        self.empty_view.display = not any(not job.voice and not job.video and not job.latent for job in jobs)
+        self.latent_empty_view.display = not any(job.latent for job in jobs)
         self.video_empty_view.display = not any(job.video for job in jobs)
         self.voice_empty_view.display = not any(job.voice for job in jobs)
         if any(job.voice and job.state == RUNNING for job in jobs):
@@ -991,18 +1066,25 @@ class DownloaderApp(App):
     def on_video_tab(self):
         return self.tabs.active == "tab-videos"
 
+    @property
+    def on_latent_tab(self):
+        return self.tabs.active == "tab-latents"
+
     def action_open_folder(self):
         folder = self.settings.downloads
         if self.on_voice_tab:
             folder = self.voice_folder() or self.settings.voices
         elif self.on_video_tab:
             folder = self.settings.videos
+        elif self.on_latent_tab:
+            folder = self.settings.latents
         folder.mkdir(parents=True, exist_ok=True)
         reveal(folder)
 
     def action_switch_tab(self):
-        current = TABS.index(self.tabs.active) if self.tabs.active in TABS else 0
-        self.tabs.active = TABS[(current + 1) % len(TABS)]
+        tabs = [tab for tab in TABS if tab != "tab-latents" or self.settings.latents_tab]
+        current = tabs.index(self.tabs.active) if self.tabs.active in tabs else 0
+        self.tabs.active = tabs[(current + 1) % len(tabs)]
 
     @on(TabbedContent.TabActivated, "#tabs")
     def tab_switched(self):
@@ -1011,6 +1093,8 @@ class DownloaderApp(App):
     def action_focus_input(self):
         if self.on_video_tab:
             self.query_one("#video-url").focus()
+        elif self.on_latent_tab:
+            self.query_one("#latent-url").focus()
         elif not self.on_voice_tab:
             self.query_one("#url").focus()
         elif self.artist_input.value.strip():
@@ -1025,7 +1109,12 @@ class DownloaderApp(App):
         self._move_card_focus(-1)
 
     def _move_card_focus(self, step):
-        view = self.voice_jobs_view if self.on_voice_tab else self.video_jobs_view if self.on_video_tab else self.jobs_view
+        view = (
+            self.voice_jobs_view if self.on_voice_tab
+            else self.video_jobs_view if self.on_video_tab
+            else self.latent_jobs_view if self.on_latent_tab
+            else self.jobs_view
+        )
         cards = list(view.query(JobCard))
         if not cards:
             return

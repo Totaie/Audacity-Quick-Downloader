@@ -326,6 +326,53 @@ librosa itself. Half or double is the usual slip, as with every tempo
 detector: a 174 BPM drum and bass track may read 87. Turn it off under
 Settings > Downloads > BPM.
 
+## Latents
+
+The **Latents** tab turns songs into an audio model's *latents* (the short
+list of numbers per moment its encoder squeezes sound into) and latents back
+into songs. It is optional and hidden at first: turn it on in Settings
+(Ctrl+S), under *Latents (optional)*. Give it a link, a song name or an audio file to encode, or a
+latent file (`.pt`) to decode; latent files are always decoded, whatever the
+mode.
+
+- **Mode** chip: *Encode* saves a latent file. *Round trip* encodes and decodes
+  straight back, to hear what the model keeps; with Audacity on, the original
+  and the round trip go into Audacity one above the other.
+- **Model** chip, from most faithful to most inventive:
+
+| Model | Latent | Round trip on a test clip |
+| --- | --- | --- |
+| **Descript codec** ([DAC 44.1 kHz], MIT) | 9 codes per channel, 86 a second (~15 kbps stereo, ~650 KB for a 3½ minute song) | closest by far: waveform SNR ~14 dB |
+| **ACE-Step VAE** ([ACE-Step 1.5]'s music VAE, MIT) | 64 numbers, 25 a second, 48 kHz stereo (~1.4 MB) | ~5 dB: sharp, a little smeared up top |
+| **Music2Latent** ([Sony CSL], CC BY-NC 4.0) | 64 numbers per channel, ~11 a second | ~1 dB: the decoder re-creates the song rather than rebuilding it |
+
+Everything is saved under the downloads folder: latent files in `Latents`,
+decoded ones in `Latents/Decoded`, round trips (the latent and the song made
+from it) in `Latents/Round trips`. Songs are downloaded losslessly first, so
+the model hears no extra lossy step.
+
+It runs on the separation engine's PyTorch (GPU where there is one), so set
+that up first (see [Stem separation](#stem-separation-with-uvr5)). The first
+run adds `safetensors` (and `music2latent`) to the engine and downloads the
+model (300 MB or less). It takes about 1.5 GB of GPU memory; when that is
+short it retries in smaller pieces. On an RTX 5070 Ti a 3½ minute song
+round-trips in about 12 seconds with the Descript codec, MP3 and all.
+
+It is built to be quick: one worker process (and one model load) per
+job, however many songs it has; decoders in float16; DAC's audio streamed
+into the MP3 encoder while it is still decoding; the next song's GPU work
+overlapping the last one's encoding; and, for long jobs (10 minutes of audio
+or more), `torch.compile`, whose kernels are kept in the cache folder so
+later runs start warm (`AQD_NO_COMPILE=1` turns it off).
+
+A latent file is a PyTorch file holding a dict, readable with
+`torch.load(path, weights_only=True)`: `model` (`dac`, `ace` or `m2l`),
+`latents`, `sample_rate`, `samples` (the song's length) and `title`.
+
+[DAC 44.1 kHz]: https://huggingface.co/descript/dac_44khz
+[ACE-Step 1.5]: https://huggingface.co/ACE-Step/Ace-Step1.5
+[Sony CSL]: https://huggingface.co/sonycslparis/music2latent
+
 ## Voice datasets for RVC
 
 The **Voice datasets** tab (`Ctrl+T` switches tabs) builds training data for
@@ -574,6 +621,8 @@ repository, and it should stay that way.
 | `separation.py` | Finds UVR5, installs the separation engine, runs separations. |
 | `separator_worker.py` | Runs one separation inside `.venv-separator`. |
 | `voice.py` | The Voice datasets tab: its model chain, artist folders and finishing the vocals. |
+| `latents.py` | The Latents tab (optional): its models, and running the latent worker. |
+| `latent_worker.py` | Encodes and decodes inside the separation engine (DAC and ACE-Step networks written out in PyTorch). |
 | `audacity.py` | Finds, starts and talks to Audacity. |
 | `updater.py` | Background update check for yt-dlp and gamdl. |
 | `utils.py` | Scratch folders, safe moves, progress reporting, shared errors. |

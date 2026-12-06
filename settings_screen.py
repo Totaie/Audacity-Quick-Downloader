@@ -20,6 +20,7 @@ from settings import (
     AUDIO_FORMATS,
     BITRATES,
     DEVICES,
+    LATENT_MODELS,
     PLAYLIST_MODES,
     SEPARATION_QUALITIES,
     VIDEO_QUALITIES,
@@ -301,6 +302,20 @@ class SettingsScreen(Screen):
                 yield hint(id="voice-hint")
 
             with Vertical(classes="section") as section:
+                section.border_title = "Latents (optional)"
+                yield row("Latents tab", Toggle(
+                    "Show it: songs into an audio model's latents, and back", s.latents_tab, id="f-latents_tab",
+                ))
+                yield hint(
+                    "Encode songs into latent files, decode them back, or make a round trip to hear what a "
+                    "model keeps. Runs on the separation engine above; each model (300 MB or less) and two "
+                    "small packages are downloaded the first time one is used."
+                )
+                yield row("Save latents to", *path_input("latent_dir", s.latent_dir, str(s.latents)))
+                yield hint("Latent files go here, with Decoded and Round trips folders inside.")
+                yield row("Model", self._select("latent_model", LATENT_MODELS))
+
+            with Vertical(classes="section") as section:
                 section.border_title = "Cookies (optional)"
                 yield row("Apple Music cookies", *path_input("apple_cookies", s.apple_cookies, "cookies.txt next to main.py", kind="file"))
                 yield row("Other sites' cookies", *path_input("site_cookies", s.site_cookies, "None", kind="file"))
@@ -411,6 +426,7 @@ class SettingsScreen(Screen):
         self.query_one("#f-separation_dir", Input).placeholder = str(downloads / "Separated")
         self.query_one("#f-voice_dir", Input).placeholder = str(downloads / "Voice Datasets")
         self.query_one("#f-video_dir", Input).placeholder = str(downloads / "Videos")
+        self.query_one("#f-latent_dir", Input).placeholder = str(downloads / "Latents")
 
         steps = voice.preset(self.value("voice_lead_only"), self.value("voice_reverb")).steps_for(quality)
         models = [step.model for step in steps]
@@ -504,6 +520,7 @@ class SettingsScreen(Screen):
         initial = field.value or field.placeholder
         title = {"download_dir": "Save downloads to", "separation_dir": "Save separated stems to",
                  "voice_dir": "Save voice datasets to", "video_dir": "Save videos to",
+                 "latent_dir": "Save latents to",
                  "uvr_path": "Ultimate Vocal Remover's folder"}.get(name, "Choose a file")
 
         def pick():
